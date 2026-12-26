@@ -519,10 +519,18 @@ class FirecrawlSearchProvider:
         ).rstrip("/")
         self._endpoint = f"{base}/v2/search"
         self._disabled_reason = ""
+        raw_max = (os.environ.get("DSH_FIRECRAWL_SEARCH_MAX") or "").strip()
+        try:
+            self._max_calls = max(0, int(raw_max)) if raw_max else 0
+        except ValueError:
+            self._max_calls = 0
+        self._calls = 0
 
     def search(self, query: str, max_results: int) -> list[SearchResult]:
         if self._disabled_reason:
             raise SearchError(self._disabled_reason)
+        if self._max_calls and self._calls >= self._max_calls:
+            raise SearchError(f"Firecrawl 搜索已达本题上限（{self._max_calls} 次）")
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
@@ -541,6 +549,7 @@ class FirecrawlSearchProvider:
             raise SearchError(self._disabled_reason)
         if response.status_code >= 400:
             raise SearchError(f"Firecrawl 搜索 HTTP {response.status_code}")
+        self._calls += 1
         try:
             payload = response.json()
         except ValueError as exc:
