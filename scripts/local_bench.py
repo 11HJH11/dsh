@@ -155,10 +155,15 @@ def _run_one(
 
 def main(argv: list[str] | None = None) -> int:
     here = Path(__file__).resolve().parents[1]
-    parser = argparse.ArgumentParser(description="用 SimpleQA 子集本地测 dsh")
-    parser.add_argument("--csv", required=True, help="SimpleQA CSV 路径")
+    parser = argparse.ArgumentParser(description="用本地 CSV（problem/answer）子集测 dsh")
+    parser.add_argument("--csv", required=True, help="CSV 路径（需含 problem 列，可含 answer）")
     parser.add_argument("--limit", type=int, default=10, help="抽多少题")
     parser.add_argument("--seed", type=int, default=2026, help="抽样随机种子")
+    parser.add_argument(
+        "--text-only",
+        action="store_true",
+        help="跳过题干里带 markdown 图片 ![...](...) 的题（本地图片链接失效时用）",
+    )
     parser.add_argument(
         "--exe", default=str(here / ".venv" / "Scripts" / "dsh.exe")
     )
@@ -186,17 +191,22 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     with open(args.csv, newline="", encoding="utf-8") as fh:
-        rows = [r for r in csv.DictReader(fh) if r.get("problem") and r.get("answer")]
+        rows = [r for r in csv.DictReader(fh) if (r.get("problem") or "").strip()]
+    if args.text_only:
+        rows = [r for r in rows if "![" not in r["problem"]]
     if not rows:
-        print("CSV 里没有 problem/answer 行")
+        print("CSV 里没有可用的 problem 行")
         return 2
-    rng = random.Random(args.seed)
-    picked = rng.sample(rows, min(args.limit, len(rows)))
+    if args.limit >= len(rows):
+        picked = rows  # 题量不超过 limit 时保持原顺序
+    else:
+        rng = random.Random(args.seed)
+        picked = rng.sample(rows, args.limit)
 
     out_dir = Path(args.out) if args.out else here / "local_bench_out"
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    report_json = out_dir / f"simpleqa_{stamp}.json"
-    report_md = out_dir / f"simpleqa_{stamp}.md"
+    report_json = out_dir / f"bench_{stamp}.json"
+    report_md = out_dir / f"bench_{stamp}.md"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     total = len(picked)
@@ -206,8 +216,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"判分模型：{model}", flush=True)
     for idx, row in enumerate(picked, 1):
         problem = row["problem"].strip()
-        gold = row["answer"].strip()
-        print(f"[{idx}/{total}] {problem[:80]}", flush=True)
+        gold = (row.get("answer") or "").strip()
+        old_answer = (row.get("old_answer") or "").strip()
+        case = (row.get("case") or f"Q{idx}").strip()
+        print(f"[{idx}/{total}] {case} {problem[:70]}", flush=True)
         answer, elapsed, status = _run_one(
             args.exe,
             args.baseurl,
@@ -218,6 +230,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         if status != "ok":
             verdict = "未作答"
+        elif not gold:
+            verdict = "无标准答案"
         else:
             verdict = (
                 _llm_grade(args.baseurl, args.key, model, problem, gold, answer)
@@ -229,10 +243,15 @@ def main(argv: list[str] | None = None) -> int:
             f"    {verdict} | {elapsed:.1f}s | {status} | 答: {short_ans} | 标答: {gold}",
             flush=True,
         )
+        if old_answer:
+            short_old = re.sub(r"\s+", " ", old_answer)[:120]
+            print(f"    旧答案: {short_old}", flush=True)
         results.append(
             {
+                "case": case,
                 "problem": problem,
                 "gold": gold,
+                "old_answer": old_answer,
                 "answer": answer,
                 "verdict": verdict,
                 "status": status,
@@ -243,23 +262,36 @@ def main(argv: list[str] | None = None) -> int:
     total = len(results)
     graded = total - counts["无标准答案"]
     acc = counts["正确"] / graded if graded else 0.0
-    summary = (
-        f"共 {total} 题：正确 {counts['正确']}，错误 {counts['错误']}，"
-        f"未作答 {counts['未作答']}，正确率 {acc:.0%}"
-        "（LLM 判分，仅看相对变化，不等于 Final2024 成绩）"
-    )
+    if graded:
+        summary = (
+            f"共 {total} 题：正确 {counts['正确']}，错误 {counts['错误']}，"
+            f"未作答 {counts['未作答']}，无标准答案 {counts['无标准答案']}，"
+            f"正确率 {acc:.0%}（LLM 判分，仅看相对变化，不等于 Final2024 成绩）"
+        )
+    else:
+        answered = total - counts["未作答"]
+        summary = (
+            f"共 {total} 题：无标准答案（只能人工对照旧答案），"
+            f"有答案 {answered}，未作答 {counts['未作答']}"
+        )
     print("\n" + summary)
     report_json.write_text(
-        json.dumps({"summary": summary, "results": results}, ensure_ascii=False, indent=2),
+        json.dumps(
+            {"summary": summary, "results": results},
+            ensure_ascii=False,
+            indent=2,
+        ),
         encoding="utf-8",
     )
-    lines = [f"# SimpleQA 子集本地跑分（{stamp}）", "", summary, ""]
+    lines = [f"# 本地跑分报告（{stamp}）", "", summary, ""]
     for i, r in enumerate(results, 1):
+        case = r.get("case") or f"Q{i}"
         lines += [
-            f"## Q{i}. {r['problem']}",
+            f"## {case}. {r['problem']}",
             f"- 判定：{r['verdict']}（{r['status']}，{r['elapsed']}s）",
             f"- 标准答案：{r['gold']}",
-            f"- dsh 答案：{r['answer']}",
+            f"- 旧答案：{r['old_answer']}",
+            f"- 新答案：{r['answer']}",
             "",
         ]
     report_md.write_text("\n".join(lines), encoding="utf-8")
