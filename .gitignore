@@ -28,3 +28,5 @@ Thumbs.db
 .venv_broken_*/
 hb_trace.jsonl
 交接文档.md
+
+local_bench_out/
