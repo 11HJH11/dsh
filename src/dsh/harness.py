@@ -433,7 +433,7 @@ def run_harness(argv: Sequence[str]) -> int:
     # 触发平台侧“用量未结算”409，因此收尾至少留 60s；_final_call_timeout
     # 仍会吃满到硬退出前的全部剩余时间。
     max_seconds = _env_float("DSH_MAX_SECONDS", 150.0)
-    answer_reserve = _env_float("DSH_ANSWER_RESERVE", 60.0)
+    answer_reserve = _env_float("DSH_ANSWER_RESERVE", 75.0)
     # 单题检索调用硬上限：软提示拦不住反复换词时，由代码封顶以省 token/时间。
     search_call_limit = _env_int("DSH_MAX_SEARCH_CALLS", 6)
     fetch_call_limit = _env_int("DSH_MAX_FETCH_CALLS", 6)
