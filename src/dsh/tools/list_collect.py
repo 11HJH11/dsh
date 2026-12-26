@@ -536,10 +536,11 @@ class CollectListTool(FunctionTool):
         shown = matched[: self._list_items_limit]
         if shown:
             lines.append("")
-            lines.append("命中条目（按页面顺序，日期 + 标题）：")
+            lines.append("命中条目（按页面顺序，日期 + 标题 + 链接）：")
             for it in shown:
                 title = it.title or "（无标题）"
-                lines.append(f"- {it.date} {title}")
+                suffix = f" — {it.url}" if it.url else ""
+                lines.append(f"- {it.date} {title}{suffix}")
             if len(matched) > len(shown):
                 lines.append(f"……其余 {len(matched) - len(shown)} 条未展开，以工具计数为准")
         elif complete:
