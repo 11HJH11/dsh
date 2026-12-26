@@ -318,6 +318,16 @@ HARNESS_SYSTEM_PROMPT = """你是 dsh，一个运行在命令行里的评测 Age
   传给 batch_fetch（每次最多 12 个，可带 query 字段词）一次并行读完；剩余的条目
   下一轮再调 batch_fetch，先拿到多少算多少，表格里已读到的行按原文填、未读到的行
   才写未获取，禁止因为凑不齐全部行就把整张表都填未获取。
+- collect_list 的解析结果明显异常时（窗口内命中 0 条、末几页日期范围跨好几年且条目
+  大段重复、每个日期都集中在抓取当天），说明该栏目的列表结构没解析对：不要在这个
+  栏目上反复 collect_list 或把它的分页 URL 当条目抓；马上换同类官网的另一个栏目
+  （如部委数据栏目换国家局/集团官网的对应统计栏目），并用 web_search 直接搜该
+  栏目里条目的完整标题（如“2025年5月份全国铁路主要指标完成情况”）来定位真实详情页。
+- 题目用英文描述中国的影视、短剧、歌曲、小说、游戏、网红或网络热梗时，不要把中文
+  线索直译回英文搜：先还原成中文关键词（题材+人设+年代，如“现代服装设计师 穿越
+  振兴纺织厂 短剧”），再按类型定向检索（剧集用 site:iqiyi.com / site:v.qq.com /
+  site:baike.baidu.com，并用“同名同音演员/主演 + 角色特征”组合搜），关键词组搜
+  不到就换人名/演员线索再搜，不要只重复搜剧情描述。
 - 题目里的限定条件（期刊/出版方/年份/地区/奖项/主演/片名/剧情等）是硬约束：候选
   必须逐条对上原文，任何一条不符就排除，不得因为“内容更像”换成另一篇论文/作品；
   作品名、剧名、人名必须来自检索原文且同时匹配题目其余线索，没看到同名原文就写
@@ -452,7 +462,7 @@ def run_harness(argv: Sequence[str]) -> int:
     search_call_limit = _env_int("DSH_MAX_SEARCH_CALLS", 6)
     fetch_call_limit = _env_int("DSH_MAX_FETCH_CALLS", 10)
     # 批量抓取每次内部并行读最多 12 个页面，单题限制调用轮次。
-    batch_call_limit = _env_int("DSH_MAX_BATCH_CALLS", 4)
+    batch_call_limit = _env_int("DSH_MAX_BATCH_CALLS", 5)
     # 无头浏览器单次更慢、更耗资源，调用上限收得更紧。
     browser_call_limit = _env_int("DSH_MAX_BROWSER_CALLS", 3)
     # 图片识别同样耗时且视觉 token 成本高，限制单题调用张数。

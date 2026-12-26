@@ -47,7 +47,7 @@ class BatchFetchTool(FunctionTool):
         "additionalProperties": False,
     }
 
-    def __init__(self, fetch_tool: WebFetchTool, max_workers: int = 4) -> None:
+    def __init__(self, fetch_tool: WebFetchTool, max_workers: int = 8) -> None:
         self._fetch = fetch_tool
         self._max_workers = max(1, max_workers)
 
