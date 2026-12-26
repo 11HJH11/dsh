@@ -52,7 +52,10 @@ _FINAL_NUDGE = (
     "日期、金额不得估算，但领域、名称、学历学位等级、是否类判断可依据已核实的权威标签"
     "与一致来源做最佳归类，不确定性放到后面半句，不占据结论首句；\n"
     "5. 简短：直接给结论，不要长篇推导或反复自我辩论；除题目明确要求长文/文件外，"
-    "最终答案控制在 250 字以内，把时间留给输出本身。"
+    "最终答案控制在 250 字以内，把时间留给输出本身；\n"
+    "6. 硬约束：题目给出的期刊/出版方/年份/地区/奖项/主演/剧情等限定条件是硬约束，"
+    "必须逐条与候选原文核对，任何一条对不上就排除该候选，不得因“内容更像”换答案；"
+    "候选名称没在检索原文中出现或对不上其余线索时写“未能确认”，不要按剧情/印象造名称。"
 )
 
 # 注入给模型的流程控制类 tool 消息统一前缀（时间预算/调用封顶）。它们不是网页或
@@ -269,6 +272,7 @@ class Agent:
             self.messages.append(_assistant_record(reply))
             if self._trace is not None:
                 self._trace.assistant(reply.content or "")
+            budget_exhausted = False
             for call in reply.tool_calls:
                 # 时间预算不足时不再真正发起慢请求，但必须补一条 tool 消息与
                 # tool_call_id 配对，否则下一次请求会因消息结构不合法而失败。
@@ -289,6 +293,9 @@ class Agent:
                             _tool_note(placeholder),
                         )
                     bad_streak += 1
+                    # 预算已耗尽：本轮所有调用都补完配对消息后直接进入收尾作答，
+                    # 不再让模型多跑一整轮（推理模型这一轮常耗 30~40s，会把收尾时间吃光）。
+                    budget_exhausted = True
                     continue
 
                 limit = self._tool_limits.get(call.name)
@@ -361,6 +368,10 @@ class Agent:
                     bad_streak = 0
                 else:
                     bad_streak += 1
+
+            # 时间预算已耗尽：立刻收尾，不再发起下一轮模型调用。
+            if budget_exhausted:
+                break
 
             # 连续多次拿不到有效结果，说明当前来源链不可达；停止换源空转，
             # 直接基于已有信息收敛作答，避免跑满外部限时被强杀、丢整题结果。

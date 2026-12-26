@@ -28,6 +28,7 @@ from .llm import LLMError, OpenAIChatModel
 from .local_attachments import collect_local_images
 from .net import resolve_proxy
 from .tools.base import ToolRegistry
+from .tools.batch_fetch import BatchFetchTool
 from .tools.browser_fetch import BrowserFetchTool
 from .tools.firecrawl import build_firecrawl_client
 from .tools.image_qa import ImageQATool
@@ -166,6 +167,8 @@ HARNESS_SYSTEM_PROMPT = """你是 dsh，一个运行在命令行里的评测 Age
 可用工具：
 - web_search：按关键词搜索互联网，返回标题、链接和摘要；
 - web_fetch：打开指定网页，提取正文阅读（快，适合静态页、JSON 接口、PDF）；
+- batch_fetch：一次并行抓取 2~12 个已知链接（每页可用 query 定位字段），
+  适合 collect_list 已列出多条公告/条目链接但逐页 web_fetch 太慢、次数不够时；
 - browser_fetch：用无头浏览器渲染需要 JS、滚动加载或登录态的动态页面
   （慢，适合榜单、个人主页、视频排序等）；
 - collect_list：在一次调用内自动沿“下一页”连续翻列表，按日期区间统计条数、
@@ -310,6 +313,15 @@ HARNESS_SYSTEM_PROMPT = """你是 dsh，一个运行在命令行里的评测 Age
   若它返回“需浏览器渲染”，改用 browser_fetch。时间窗很宽、页数预算不足导致结果
   “不完整”时，优先用站内搜索、栏目自带时间/页码参数或返回的续翻链接分段采集，
   并在最终答案中如实说明计数覆盖范围，严禁把未翻完的部分计数写成确定总数。
+- collect_list 返回多条条目链接（如按月、按期的公告/数据页）且要逐条读正文时，
+  不要只用 web_fetch 一篇篇抓（次数和 75 秒检索预算都不够）：直接把这些链接分批
+  传给 batch_fetch（每次最多 12 个，可带 query 字段词）一次并行读完；剩余的条目
+  下一轮再调 batch_fetch，先拿到多少算多少，表格里已读到的行按原文填、未读到的行
+  才写未获取，禁止因为凑不齐全部行就把整张表都填未获取。
+- 题目里的限定条件（期刊/出版方/年份/地区/奖项/主演/片名/剧情等）是硬约束：候选
+  必须逐条对上原文，任何一条不符就排除，不得因为“内容更像”换成另一篇论文/作品；
+  作品名、剧名、人名必须来自检索原文且同时匹配题目其余线索，没看到同名原文就写
+  “未能确认”，严禁按剧情或印象编造名称。
 """
 
 
@@ -403,6 +415,7 @@ def run_harness(argv: Sequence[str]) -> int:
             config, proxy_url=proxy_url, firecrawl=firecrawl_client
         )
         image_tool = ImageQATool(config, proxy_url=proxy_url)
+        batch_fetch_tool = BatchFetchTool(fetch_tool)
         collect_tool = CollectListTool(config, proxy_url=proxy_url)
         write_tool = WriteFileTool(workdir, outputs)
         read_tool = ReadFileTool(workdir)
@@ -419,6 +432,7 @@ def run_harness(argv: Sequence[str]) -> int:
         [
             search_tool,
             fetch_tool,
+            batch_fetch_tool,
             collect_tool,
             browser_tool,
             image_tool,
@@ -436,7 +450,9 @@ def run_harness(argv: Sequence[str]) -> int:
     answer_reserve = _env_float("DSH_ANSWER_RESERVE", 75.0)
     # 单题检索调用硬上限：软提示拦不住反复换词时，由代码封顶以省 token/时间。
     search_call_limit = _env_int("DSH_MAX_SEARCH_CALLS", 6)
-    fetch_call_limit = _env_int("DSH_MAX_FETCH_CALLS", 6)
+    fetch_call_limit = _env_int("DSH_MAX_FETCH_CALLS", 10)
+    # 批量抓取每次内部并行读最多 12 个页面，单题限制调用轮次。
+    batch_call_limit = _env_int("DSH_MAX_BATCH_CALLS", 4)
     # 无头浏览器单次更慢、更耗资源，调用上限收得更紧。
     browser_call_limit = _env_int("DSH_MAX_BROWSER_CALLS", 3)
     # 图片识别同样耗时且视觉 token 成本高，限制单题调用张数。
@@ -460,6 +476,7 @@ def run_harness(argv: Sequence[str]) -> int:
         tool_call_limits={
             "web_search": search_call_limit,
             "web_fetch": fetch_call_limit,
+            "batch_fetch": batch_call_limit,
             "browser_fetch": browser_call_limit,
             "image_qa": image_call_limit,
             "collect_list": collect_call_limit,

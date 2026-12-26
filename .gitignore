@@ -30,3 +30,6 @@ hb_trace.jsonl
 交接文档.md
 
 local_bench_out/
+
+trace_summary.txt
+q19_tools.txt
