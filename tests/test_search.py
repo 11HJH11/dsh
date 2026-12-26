@@ -140,6 +140,57 @@ def test_parse_empty_pages():
     assert parse_toutiao_html("") == []
 
 
+def test_parse_firecrawl_search_web_items():
+    from dsh.search import parse_firecrawl_search
+
+    payload = {
+        "success": True,
+        "data": {
+            "web": [
+                {"url": "https://example.com/1", "title": "标题一", "description": "摘要一"},
+                {"url": "javascript:void(0)", "title": "坏链接"},
+                {
+                    "url": "https://example.com/2",
+                    "title": "标题二",
+                    "description": "第一行\n第二行",
+                },
+            ]
+        },
+    }
+    results = parse_firecrawl_search(payload)
+    assert [r.url for r in results] == ["https://example.com/1", "https://example.com/2"]
+    assert results[0].snippet == "摘要一"
+    assert results[1].snippet == "第一行 第二行"
+
+
+def test_build_providers_puts_firecrawl_first_when_key(monkeypatch):
+    from dsh.search import build_providers
+
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-test")
+    monkeypatch.delenv("DSH_FIRECRAWL_SEARCH", raising=False)
+    monkeypatch.delenv("DSH_FIRECRAWL_ENABLED", raising=False)
+    names = [p.name for p in build_providers("auto", None, 9.0)]
+    assert names[0] == "Firecrawl"
+
+
+def test_build_providers_skips_firecrawl_without_key(monkeypatch):
+    from dsh.search import build_providers
+
+    monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
+    monkeypatch.delenv("DSH_FIRECRAWL_SEARCH", raising=False)
+    names = [p.name for p in build_providers("auto", None, 9.0)]
+    assert "Firecrawl" not in names
+
+
+def test_build_providers_skips_firecrawl_when_switch_off(monkeypatch):
+    from dsh.search import build_providers
+
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "fc-test")
+    monkeypatch.setenv("DSH_FIRECRAWL_SEARCH", "0")
+    names = [p.name for p in build_providers("auto", None, 9.0)]
+    assert "Firecrawl" not in names
+
+
 class _FakeProvider:
     def __init__(self, name, results):
         self.name = name

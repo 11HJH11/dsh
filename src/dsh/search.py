@@ -1,12 +1,13 @@
-"""搜索源实现：DuckDuckGo HTML、Bing HTML、SearXNG JSON。
+"""搜索源实现：Firecrawl 云端搜索、头条、百度、360、Bing HTML、SearXNG JSON。
 
-只使用公开的 HTML/JSON 页面，不依赖任何付费搜索 API。
+只使用公开的 HTML/JSON 页面或已配置的 Firecrawl Key，不依赖其他付费搜索 API。
 """
 
 from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 from dataclasses import dataclass
 from html import unescape
@@ -17,6 +18,18 @@ import httpx
 
 from .htmltext import strip_tags
 from .net import DEFAULT_HEADERS
+
+_CJK_RE = re.compile(r"[一-鿿]")
+# 搜索引擎返回验证码/拦截页时的特征文本（简体/繁体/域名关键词）。
+_CAPTCHA_MARKERS = ("安全验证", "访问异常", "验证码", "qcaptcha", "captcha", "antispider")
+
+
+def _looks_captcha(html: str, final_url: str = "") -> bool:
+    url = (final_url or "").lower()
+    if any(word in url for word in ("captcha", "qcaptcha", "verify", "antispider")):
+        return True
+    head = (html or "")[:4000]
+    return any(marker in head.lower() or marker in head for marker in _CAPTCHA_MARKERS)
 
 
 class SearchError(RuntimeError):
@@ -317,10 +330,18 @@ class BingProvider:
         self._timeout = timeout
 
     def search(self, query: str, max_results: int) -> list[SearchResult]:
+        # 中英文查询分别指定市场，避免英文专名被中文站点的泛词结果（百科/字典/同名软件）淹没。
+        market = "zh-CN" if _CJK_RE.search(query) else "en-US"
+        language = "zh-hans" if market == "zh-CN" else "en"
         try:
             response = httpx.get(
                 self.endpoint,
-                params={"q": query, "setlang": "zh-hans", "count": str(max_results)},
+                params={
+                    "q": query,
+                    "setlang": language,
+                    "mkt": market,
+                    "count": str(max_results),
+                },
                 headers=DEFAULT_HEADERS,
                 timeout=self._timeout,
                 follow_redirects=True,
@@ -328,6 +349,8 @@ class BingProvider:
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise SearchError(f"请求失败：{exc}") from exc
+        if _looks_captcha(response.text, str(response.url)):
+            raise SearchError("被搜索引擎验证/拦截页面挡住")
         results = parse_bing_html(response.text)
         if not results:
             raise SearchError("没有解析到结果（页面结构可能变化）")
@@ -378,6 +401,8 @@ class BaiduProvider:
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise SearchError(f"请求失败：{exc}") from exc
+        if _looks_captcha(response.text, str(response.url)):
+            raise SearchError("被百度验证码页面拦截")
         results = parse_baidu_html(response.text)
         if not results:
             raise SearchError("没有解析到结果（页面结构可能变化）")
@@ -403,6 +428,8 @@ class So360Provider:
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise SearchError(f"请求失败：{exc}") from exc
+        if _looks_captcha(response.text, str(response.url)):
+            raise SearchError("被 360 搜索异常/验证页面拦截")
         results = parse_so360_html(response.text)
         if not results:
             raise SearchError("没有解析到结果（页面结构可能变化）")
@@ -442,10 +469,95 @@ class SearXNGProvider:
         return _dedupe(results)[:max_results]
 
 
+def parse_firecrawl_search(payload: object) -> list[SearchResult]:
+    """解析 Firecrawl /v2/search 返回：data.web 为结果数组（部分版本直接是数组）。"""
+    if not isinstance(payload, dict):
+        return []
+    data = payload.get("data")
+    if isinstance(data, dict):
+        items = data.get("web") or data.get("results") or []
+    elif isinstance(data, list):
+        items = data
+    else:
+        items = []
+    results: list[SearchResult] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        title = strip_tags(str(item.get("title") or "")).strip()
+        snippet = str(
+            item.get("description") or item.get("snippet") or item.get("content") or ""
+        ).strip()
+        snippet = re.sub(r"\s+", " ", snippet)
+        if url.startswith(("http://", "https://")) and title:
+            results.append(SearchResult(title=title, url=url, snippet=snippet))
+    return _dedupe(results)
+
+
+def firecrawl_search_enabled() -> bool:
+    """配置了 FIRECRAWL_API_KEY 且未显式关闭时启用云端搜索源。"""
+    flag = (os.environ.get("DSH_FIRECRAWL_SEARCH") or "1").strip().lower()
+    if flag in {"0", "false", "no", "off"}:
+        return False
+    enabled = (os.environ.get("DSH_FIRECRAWL_ENABLED") or "1").strip().lower()
+    if enabled in {"0", "false", "no", "off"}:
+        return False
+    return bool((os.environ.get("FIRECRAWL_API_KEY") or "").strip())
+
+
+class FirecrawlSearchProvider:
+    """Firecrawl 云端搜索（v2 /search）。质量远高于被风控的 HTML 搜索页，作为首选源。"""
+
+    name = "Firecrawl"
+
+    def __init__(self, timeout: float) -> None:
+        self._timeout = timeout
+        self._api_key = (os.environ.get("FIRECRAWL_API_KEY") or "").strip()
+        base = (
+            os.environ.get("FIRECRAWL_API_URL") or "https://api.firecrawl.dev"
+        ).rstrip("/")
+        self._endpoint = f"{base}/v2/search"
+        self._disabled_reason = ""
+
+    def search(self, query: str, max_results: int) -> list[SearchResult]:
+        if self._disabled_reason:
+            raise SearchError(self._disabled_reason)
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        try:
+            response = httpx.post(
+                self._endpoint,
+                headers=headers,
+                json={"query": query, "limit": max(1, min(max_results, 10))},
+                timeout=max(self._timeout, 12.0),
+            )
+        except httpx.HTTPError as exc:
+            raise SearchError(f"请求失败：{exc}") from exc
+        if response.status_code in {401, 402, 403}:
+            # Key 无效/额度不足：本题进程内不再重试，避免每题空等。
+            self._disabled_reason = f"Firecrawl 搜索不可用（HTTP {response.status_code}）"
+            raise SearchError(self._disabled_reason)
+        if response.status_code >= 400:
+            raise SearchError(f"Firecrawl 搜索 HTTP {response.status_code}")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise SearchError("Firecrawl 搜索返回了无法解析的 JSON") from exc
+        results = parse_firecrawl_search(payload)
+        if not results:
+            raise SearchError("Firecrawl 搜索没有返回结果")
+        return results[:max_results]
+
+
 def build_providers(
     backend: str, searxng_url: str | None, timeout: float
 ) -> list[SearchProvider]:
     providers: list[SearchProvider] = []
+    # Firecrawl 搜索质量最高，放在最前；其它源仍并发查询作为免费兜底。
+    if backend == "auto" and firecrawl_search_enabled():
+        providers.append(FirecrawlSearchProvider(timeout))
     if backend in {"auto", "searxng"} and searxng_url:
         providers.append(SearXNGProvider(searxng_url, timeout))
     if backend in {"auto", "toutiao"}:

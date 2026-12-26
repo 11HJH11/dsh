@@ -59,6 +59,18 @@ def test_strong_match_not_flagged():
     assert _is_weak_match(query, related) is False
 
 
+def test_weak_match_when_only_one_common_term_hits():
+    query = "Armitage Field China Lake 1975 bicentennial Navy pilot milestone"
+    items = [
+        _item(
+            "https://www.kali.org/tools/armitage/",
+            "armitage | Kali Linux Tools",
+            "Armitage is a scriptable red team collaboration tool",
+        )
+    ]
+    assert _is_weak_match(query, items) is True
+
+
 def test_weak_match_empty_inputs():
     assert _is_weak_match("查询", []) is False
     assert _is_weak_match("", [_item("https://a.com")]) is False

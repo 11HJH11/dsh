@@ -24,3 +24,15 @@ def test_harness_prompt_allows_best_classification_when_ranking_blocked():
     # 排序原文确实取不到时，不再强制只交“未获取”，允许基于权威证据最佳归类。
     assert "最强相关证据" in HARNESS_SYSTEM_PROMPT
     assert "最佳归类" in HARNESS_SYSTEM_PROMPT
+
+
+def test_harness_prompt_guards_against_weak_search_and_invented_names():
+    # 搜索只命中泛词/同名软件时不得当证据。
+    assert "相关性弱" in HARNESS_SYSTEM_PROMPT
+    # 域名、机构名、人名必须来自原文，禁止凭印象拼写。
+    assert "专有名称" in HARNESS_SYSTEM_PROMPT
+    assert "官网域名" in HARNESS_SYSTEM_PROMPT
+    # “官方未公布”不能整表偷懒填写。
+    assert "官方未公布" in HARNESS_SYSTEM_PROMPT
+    # 长列表题要把已核实条目落盘，避免上下文压缩丢失。
+    assert "notes.md" in HARNESS_SYSTEM_PROMPT

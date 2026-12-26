@@ -124,7 +124,7 @@ class Config:
         if max_download_bytes < 1:
             raise ConfigError("DSH_MAX_DOWNLOAD_BYTES 必须大于 0。")
 
-        max_tool_chars = _env_int("DSH_MAX_TOOL_CHARS", 16_000)
+        max_tool_chars = _env_int("DSH_MAX_TOOL_CHARS", 32_000)
         if max_tool_chars < 1000:
             raise ConfigError("DSH_MAX_TOOL_CHARS 必须不小于 1000。")
 

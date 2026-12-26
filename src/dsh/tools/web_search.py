@@ -101,16 +101,21 @@ def _diversify_domain(items: list[dict[str, Any]], per_domain: int) -> list[dict
 
 
 def _is_weak_match(query: str, items: list[dict[str, Any]]) -> bool:
-    """所有结果的标题/摘要都不含查询词面时，疑似被搜索引擎削词或改写。
+    """查询关键词在结果标题/摘要中的覆盖率过低时，疑似被搜索引擎削词或命中泛词页。
 
-    只在“零命中”这一强信号下提示，避免对正常的语义相关结果误报；不自动重试。
+    只看是否“有任意一个词面命中”挡不住只命中个别泛词的情况（例如查
+    "Armitage Field China Lake 1975 ..." 却只返回同名软件 armitage），
+    所以按查询词覆盖比例判断：覆盖率低于阈值就提示模型不要把结果当证据。
     """
-    if not query or not items:
+    q = set(_tokenize(query))
+    if not query or not items or not q:
         return False
-    return not any(
-        _relevance(query, str(it.get("title", "")), str(it.get("snippet", ""))) > 0
-        for it in items
+    hay = " ".join(
+        f"{it.get('title', '')} {it.get('snippet', '')}" for it in items
     )
+    hay_terms = set(_tokenize(hay))
+    coverage = len(q & hay_terms) / len(q)
+    return coverage < 0.3
 
 
 _WEAK_MATCH_WARNING = (
@@ -192,6 +197,8 @@ class WebSearchTool(FunctionTool):
                 for item in results:
                     if _is_boilerplate_snippet(item.snippet):
                         continue
+                    if not item.url.startswith(("http://", "https://")):
+                        continue
                     key = item.url.rstrip("/")
                     if key in seen:
                         continue
@@ -246,15 +253,18 @@ class WebSearchTool(FunctionTool):
                 break
             slot += 1
 
-        # 域名配额先于截断，避免同一站点占满 top N；再按条数截断。
+        # 域名配额先于截断，避免同一站点占满 top N。
         merged = _diversify_domain(merged, domain_limit())
-        merged = merged[:limit]
 
-        # 零相关（标题/摘要与查询无词面命中）沉到末尾；list.sort 稳定，
-        # 同组内保留上面 round-robin 交错出来的先后顺序，不删除无关条目以免误杀。
+        # 先按查询词面相关度排序，再截断 top N（不能让 round-robin 的先后决定名额：
+        # 高质量源的结果可能排在低质量源噪声之后被截掉）。同分时 Firecrawl 优先。
         merged.sort(
-            key=lambda it: 0 if _relevance(query, it["title"], it["snippet"]) > 0 else 1
+            key=lambda it: (
+                -_relevance(query, it["title"], it["snippet"]),
+                0 if it.get("source") == "Firecrawl" else 1,
+            )
         )
+        merged = merged[:limit]
 
         # 摘要统一截断，防止单条过长挤占结果位。
         for it in merged:

@@ -486,7 +486,7 @@ def _trim_tool_context(
     messages: list[dict[str, Any]],
     limit: int,
     keep_last: int = 1,
-    head_chars: int = 240,
+    head_chars: int = 1200,
 ) -> None:
     """把超上限的旧工具结果折叠为占位摘要，避免多轮检索后上下文膨胀。
 
