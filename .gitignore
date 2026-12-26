@@ -23,3 +23,8 @@ htmlcov/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# 本地运行产物与备份（不公开）
+.venv_broken_*/
+hb_trace.jsonl
+交接文档.md

@@ -45,3 +45,19 @@ def test_empty_html():
 def test_strip_tags_collapses_whitespace():
     fragment = "<b>标题</b>\n<span>摘要</span><p>第二段</p>"
     assert strip_tags(fragment) == "标题 摘要 第二段"
+
+
+def test_filters_noise_lines():
+    html = """
+    <html><body>
+      <p>正文第一段，讲清楚主要事实。</p>
+      <p>相关推荐：今日热榜</p>
+      <p>© 2026 版权所有</p>
+      <p>他推荐大家阅读环保文章。</p>
+    </body></html>
+    """
+    _, text = extract_text(html)
+    assert "正文第一段" in text
+    assert "相关推荐" not in text
+    assert "版权所有" not in text
+    assert "他推荐大家阅读环保文章" in text

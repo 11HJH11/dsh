@@ -108,6 +108,15 @@ def chat_loop(agent: Agent, config: Config, style: Style) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+
+    # Harness Bench 接入模式：检测到平台参数时转交专门入口。
+    if "--baseurl" in argv or "--key" in argv:
+        from .harness import run_harness
+
+        return run_harness(argv)
+
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:

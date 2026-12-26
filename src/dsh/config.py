@@ -63,11 +63,14 @@ class Config:
     model: str
     max_steps: int
     request_timeout: float
+    search_timeout: float
+    fetch_timeout: float
     search_backend: str
     searxng_url: str | None
     allow_private_network: bool
     max_fetch_chars: int
     max_download_bytes: int
+    max_tool_chars: int
 
     @classmethod
     def from_env(cls) -> Config:
@@ -81,8 +84,10 @@ class Config:
             )
 
         backend = (os.environ.get("DSH_SEARCH_BACKEND") or "auto").strip().lower()
-        if backend not in {"auto", "ddg", "bing", "searxng"}:
-            raise ConfigError("DSH_SEARCH_BACKEND 可选值为 auto、ddg、bing、searxng。")
+        if backend not in {"auto", "ddg", "bing", "baidu", "so360", "toutiao", "searxng"}:
+            raise ConfigError(
+                "DSH_SEARCH_BACKEND 可选值为 auto、ddg、bing、baidu、so360、toutiao、searxng。"
+            )
         searxng_url = (os.environ.get("DSH_SEARXNG_URL") or "").strip() or None
         if backend == "searxng" and not searxng_url:
             raise ConfigError("DSH_SEARCH_BACKEND=searxng 时必须同时设置 DSH_SEARXNG_URL。")
@@ -91,7 +96,7 @@ class Config:
         if max_steps < 1:
             raise ConfigError("DSH_MAX_STEPS 必须大于 0。")
 
-        timeout_raw = os.environ.get("DSH_TIMEOUT", "30")
+        timeout_raw = os.environ.get("DSH_TIMEOUT", "20")
         try:
             request_timeout = float(timeout_raw)
         except ValueError:
@@ -99,11 +104,29 @@ class Config:
         if request_timeout <= 0:
             raise ConfigError("DSH_TIMEOUT 必须大于 0。")
 
-        max_fetch_chars = _env_int("DSH_MAX_FETCH_CHARS", 12000)
+        def _env_float(name: str, default: float) -> float:
+            raw = os.environ.get(name)
+            if raw is None or not raw.strip():
+                return default
+            try:
+                return float(raw)
+            except ValueError:
+                raise ConfigError(f"环境变量 {name} 必须是数字，当前为 {raw!r}") from None
+
+        search_timeout = _env_float("DSH_SEARCH_TIMEOUT", 9.0)
+        fetch_timeout = _env_float("DSH_FETCH_TIMEOUT", 14.0)
+        if search_timeout <= 0 or fetch_timeout <= 0:
+            raise ConfigError("搜索/抓取超时必须大于 0。")
+
+        max_fetch_chars = _env_int("DSH_MAX_FETCH_CHARS", 2500)
         max_fetch_chars = max(500, min(max_fetch_chars, 50000))
         max_download_bytes = _env_int("DSH_MAX_DOWNLOAD_BYTES", 2_000_000)
         if max_download_bytes < 1:
             raise ConfigError("DSH_MAX_DOWNLOAD_BYTES 必须大于 0。")
+
+        max_tool_chars = _env_int("DSH_MAX_TOOL_CHARS", 16_000)
+        if max_tool_chars < 1000:
+            raise ConfigError("DSH_MAX_TOOL_CHARS 必须不小于 1000。")
 
         return cls(
             api_key=api_key,
@@ -111,9 +134,12 @@ class Config:
             model=(os.environ.get("DSH_MODEL") or DEFAULT_MODEL).strip(),
             max_steps=max_steps,
             request_timeout=request_timeout,
+            search_timeout=search_timeout,
+            fetch_timeout=fetch_timeout,
             search_backend=backend,
             searxng_url=searxng_url,
             allow_private_network=_env_bool("DSH_ALLOW_PRIVATE_NETWORK"),
             max_fetch_chars=max_fetch_chars,
             max_download_bytes=max_download_bytes,
+            max_tool_chars=max_tool_chars,
         )

@@ -39,7 +39,8 @@ def test_defaults(monkeypatch):
     assert config.max_steps == 8
     assert config.search_backend == "auto"
     assert config.allow_private_network is False
-    assert config.max_fetch_chars == 12000
+    assert config.max_fetch_chars == 2500
+    assert config.max_tool_chars == 16000
 
 
 def test_overrides(monkeypatch):

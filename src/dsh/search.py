@@ -41,6 +41,7 @@ _ATTR_RE = re.compile(
 )
 _ANCHOR_RE = re.compile(r"<a\b([^>]*)>(.*?)</a\s*>", re.IGNORECASE | re.DOTALL)
 _H2_RE = re.compile(r"<h2\b[^>]*>(.*?)</h2\s*>", re.IGNORECASE | re.DOTALL)
+_H3_RE = re.compile(r"<h3\b[^>]*>(.*?)</h3\s*>", re.IGNORECASE | re.DOTALL)
 _P_RE = re.compile(r"<p\b([^>]*)>(.*?)</p\s*>", re.IGNORECASE | re.DOTALL)
 _ELEMENT_RE = re.compile(r"<(a|div|span)\b([^>]*)>(.*?)</\1\s*>", re.IGNORECASE | re.DOTALL)
 
@@ -202,6 +203,87 @@ def parse_bing_html(html: str) -> list[SearchResult]:
     return _dedupe(results)
 
 
+def _parse_h3_anchors(html: str) -> list[SearchResult]:
+    """以 h3 标题锚点切分，摘要取标题之后到下一条之间的文本（百度、360 通用）。"""
+    matches = list(_H3_RE.finditer(html))
+    results: list[SearchResult] = []
+    for index, match in enumerate(matches):
+        anchor = _ANCHOR_RE.search(match.group(1))
+        if anchor is None:
+            continue
+        attrs = _parse_attrs(anchor.group(1))
+        href = attrs.get("href", "")
+        title = _clean_text(anchor.group(2))
+        if not href or not title:
+            continue
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(html)
+        tail = html[match.end():end]
+        snippet = _clean_text(tail)
+        results.append(SearchResult(title=title, url=href, snippet=snippet[:200]))
+    return _dedupe(results)
+
+
+def parse_baidu_html(html: str) -> list[SearchResult]:
+    """解析百度搜索结果。"""
+    return _parse_h3_anchors(html)
+
+
+def parse_so360_html(html: str) -> list[SearchResult]:
+    """解析 360 搜索结果。"""
+    return _parse_h3_anchors(html)
+
+
+_TT_URL_RE = re.compile(r'"article_url"\s*:\s*"([^"]+)"')
+
+
+def _extract_balanced_object(text: str, idx: int) -> str:
+    """从 idx 处向前/向后按大括号配平，抽出所在的 JSON 对象字符串。"""
+    depth = 0
+    start = idx
+    for i in range(idx, -1, -1):
+        if text[i] == "}":
+            depth += 1
+        elif text[i] == "{":
+            if depth == 0:
+                start = i
+                break
+            depth -= 1
+    depth = 0
+    end = len(text)
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+    return text[start:end]
+
+
+def parse_toutiao_html(html: str) -> list[SearchResult]:
+    """解析头条搜索内嵌 SSR JSON：按 article_url 锚点配平提取对象。"""
+    results: list[SearchResult] = []
+    for match in _TT_URL_RE.finditer(html):
+        url = match.group(1)
+        try:
+            obj = json.loads(_extract_balanced_object(html, match.start()))
+        except (json.JSONDecodeError, ValueError):
+            continue
+        title = strip_tags(str(obj.get("title") or "")).strip()
+        if not title or not url:
+            continue
+        abstract = strip_tags(
+            str(obj.get("abstract") or obj.get("summary_text") or "")
+        ).strip()
+        source = str(obj.get("media_name") or obj.get("source") or "").strip()
+        date = str(obj.get("datetime") or "").strip()
+        meta = f"{source} {date}".strip()
+        snippet = " · ".join(p for p in (abstract, meta) if p)[:200]
+        results.append(SearchResult(title=title, url=url, snippet=snippet))
+    return _dedupe(results)
+
+
 class DuckDuckGoProvider:
     name = "DuckDuckGo"
     endpoint = "https://html.duckduckgo.com/html/"
@@ -252,6 +334,81 @@ class BingProvider:
         return results[:max_results]
 
 
+class ToutiaoProvider:
+    name = "Toutiao"
+    endpoint = "https://so.toutiao.com/search"
+
+    def __init__(self, timeout: float) -> None:
+        self._timeout = timeout
+
+    def search(self, query: str, max_results: int) -> list[SearchResult]:
+        try:
+            response = httpx.get(
+                self.endpoint,
+                params={"keyword": query},
+                headers=DEFAULT_HEADERS,
+                timeout=self._timeout,
+                follow_redirects=True,
+            )
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise SearchError(f"请求失败：{exc}") from exc
+        results = parse_toutiao_html(response.text)
+        if not results:
+            raise SearchError("没有解析到结果（页面结构可能变化）")
+        return results[:max_results]
+
+
+class BaiduProvider:
+    name = "Baidu"
+    endpoint = "https://www.baidu.com/s"
+
+    def __init__(self, timeout: float) -> None:
+        self._timeout = timeout
+
+    def search(self, query: str, max_results: int) -> list[SearchResult]:
+        try:
+            response = httpx.get(
+                self.endpoint,
+                params={"wd": query},
+                headers=DEFAULT_HEADERS,
+                timeout=self._timeout,
+                follow_redirects=True,
+            )
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise SearchError(f"请求失败：{exc}") from exc
+        results = parse_baidu_html(response.text)
+        if not results:
+            raise SearchError("没有解析到结果（页面结构可能变化）")
+        return results[:max_results]
+
+
+class So360Provider:
+    name = "360"
+    endpoint = "https://www.so.com/s"
+
+    def __init__(self, timeout: float) -> None:
+        self._timeout = timeout
+
+    def search(self, query: str, max_results: int) -> list[SearchResult]:
+        try:
+            response = httpx.get(
+                self.endpoint,
+                params={"q": query},
+                headers=DEFAULT_HEADERS,
+                timeout=self._timeout,
+                follow_redirects=True,
+            )
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise SearchError(f"请求失败：{exc}") from exc
+        results = parse_so360_html(response.text)
+        if not results:
+            raise SearchError("没有解析到结果（页面结构可能变化）")
+        return results[:max_results]
+
+
 class SearXNGProvider:
     name = "SearXNG"
 
@@ -291,8 +448,14 @@ def build_providers(
     providers: list[SearchProvider] = []
     if backend in {"auto", "searxng"} and searxng_url:
         providers.append(SearXNGProvider(searxng_url, timeout))
+    if backend in {"auto", "toutiao"}:
+        providers.append(ToutiaoProvider(timeout))
+    if backend in {"auto", "baidu"}:
+        providers.append(BaiduProvider(timeout))
+    if backend in {"auto", "so360"}:
+        providers.append(So360Provider(timeout))
     if backend in {"auto", "bing"}:
         providers.append(BingProvider(timeout))
-    if backend in {"auto", "ddg"}:
+    if backend == "ddg":
         providers.append(DuckDuckGoProvider(timeout))
     return providers

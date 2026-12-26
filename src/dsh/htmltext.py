@@ -49,6 +49,14 @@ _BLOCK_TAGS = {
 
 _SPACE_RE = re.compile(r"[ \t 　]+")
 
+# 页脚/推荐位/广告等常见碎片行；行级剔除，避免误伤正文段落。
+_NOISE_LINE_RE = re.compile(
+    r"(版权所有|copyright|all rights reserved|©\s*\d|相关推荐|相关阅读|"
+    r"大家都在看|为你推荐|推荐阅读|广告|赞助|责任编辑|扫码|下载\s*app|"
+    r"下载客户端|手机客户端|点击进入|订阅本号|关注我们|免责声明|转载请注明)",
+    re.IGNORECASE,
+)
+
 
 class _TextExtractor(HTMLParser):
     def __init__(self) -> None:
@@ -132,6 +140,10 @@ def extract_text(html: str) -> tuple[str, str]:
         pass
     title = _normalize(" ".join(parser.title_parts))
     body = _normalize("".join(parser.parts))
+    body = "\n".join(
+        line for line in body.splitlines() if not _NOISE_LINE_RE.search(line)
+    )
+    body = _normalize(body)
     return title, body
 
 
