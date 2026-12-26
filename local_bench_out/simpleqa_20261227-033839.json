@@ -1,0 +1,13 @@
+{
+  "summary": "共 1 题：近似正确 0，近似错误 1，空答案 0，近似正确率 0%（子串近似判分，仅看相对变化）",
+  "results": [
+    {
+      "problem": "Who was the first woman elected to the Executive Committee of the African National Congress?",
+      "gold": "Lilian Masediba Matabane Ngoyi",
+      "answer": "Lilian (Lillian) Masediba Ngoyi — elected in December 1956 as the first woman to serve on the ANC National Executive Committee.",
+      "verdict": "近似错误",
+      "status": "ok",
+      "elapsed": 16.8
+    }
+  ]
+}

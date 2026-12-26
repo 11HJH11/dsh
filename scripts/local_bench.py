@@ -1,8 +1,9 @@
 """本地跑分：用 SimpleQA（CSV 列：problem, answer）的子集跑 dsh harness 模式。
 
 调用方式与 harness-bench 一致（dsh --baseurl … --key … prompt <题目>），
-每题用独立临时目录、默认 175s 超时，解析 <hb_result> 里的 answer 并做近似判分
-（小写归一化后的子串命中，不是官方 GPT 判分，只用于看相对变化）。
+每题用独立临时目录、默认 175s 超时，解析 <hb_result> 里的 answer，
+并用模型本身做 LLM 判分（正确/错误/未作答），只用于看改动前后的相对变化，
+不预测 Final2024 的成绩。
 
 需要自己的模型凭据（平台凭据只随 runner 下发，本地拿不到）：
   --baseurl / --key  或环境变量 DSH_BASE_URL / DSH_API_KEY
@@ -26,6 +27,8 @@ import tempfile
 import time
 from pathlib import Path
 
+import httpx
+
 _HB_RE = re.compile(r"<hb_result>\s*(.*?)\s*</hb_result>", re.S)
 
 
@@ -39,12 +42,74 @@ def _verdict(gold: str, pred: str) -> str:
     p = _normalize(pred)
     g = _normalize(gold)
     if not p:
-        return "空答案"
+        return "未作答"
     if not g:
         return "无标准答案"
     if g == p or g in p:
-        return "近似正确"
-    return "近似错误"
+        return "正确"
+    return "错误"
+
+
+def _discover_model(baseurl: str, key: str) -> str:
+    try:
+        r = httpx.get(
+            baseurl.rstrip("/") + "/models",
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=10,
+        )
+        if r.status_code == 200:
+            ids = [m.get("id") for m in r.json().get("data", []) if m.get("id")]
+            if ids:
+                return str(ids[0])
+    except Exception:
+        pass
+    return "deepseek-chat"
+
+
+def _llm_grade(
+    baseurl: str, key: str, model: str, problem: str, gold: str, pred: str
+) -> str | None:
+    """参考 SimpleQA 的 GPT 判分做法：让模型判 正确/错误/未作答；失败返回 None 走启发式。"""
+    if not pred.strip():
+        return "未作答"
+    prompt = (
+        "You are grading answers to a short factual question.\n"
+        f"Question: {problem}\n"
+        f"Gold answer: {gold}\n"
+        f"Predicted answer: {pred}\n\n"
+        "Does the predicted answer contain the gold answer (allow for typos, "
+        "partial names, extra explanation, or equivalent wording)? "
+        "Reply with exactly one word: CORRECT, INCORRECT, or NOT_ATTEMPTED."
+    )
+    try:
+        r = httpx.post(
+            baseurl.rstrip("/") + "/chat/completions",
+            headers={"Authorization": f"Bearer {key}"},
+            json={
+                "model": model,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0,
+                "max_tokens": 300,
+            },
+            timeout=60,
+        )
+        if r.status_code != 200:
+            return None
+        message = r.json()["choices"][0]["message"]
+        # 推理模型可能把关键词先说在 reasoning_content 里，content 为空时一并兜底。
+        content = (message.get("content") or "").upper()
+        text = content if content.strip() else (message.get("reasoning_content") or "").upper()
+    except Exception:
+        return None
+    matches = re.findall(r"NOT[_ ]ATTEMPTED|INCORRECT|CORRECT", text)
+    if not matches:
+        return None
+    last = matches[-1].replace(" ", "_")
+    if last == "NOT_ATTEMPTED":
+        return "未作答"
+    if last == "INCORRECT":
+        return "错误"
+    return "正确"
 
 
 def _run_one(
@@ -134,12 +199,15 @@ def main(argv: list[str] | None = None) -> int:
     report_md = out_dir / f"simpleqa_{stamp}.md"
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    total = len(picked)
     results: list[dict] = []
-    counts = {"近似正确": 0, "近似错误": 0, "空答案": 0, "无标准答案": 0}
+    counts = {"正确": 0, "错误": 0, "未作答": 0, "无标准答案": 0}
+    model = _discover_model(args.baseurl, args.key)
+    print(f"判分模型：{model}", flush=True)
     for idx, row in enumerate(picked, 1):
         problem = row["problem"].strip()
         gold = row["answer"].strip()
-        print(f"[{idx}/{len(picked)}] {problem[:80]}", flush=True)
+        print(f"[{idx}/{total}] {problem[:80]}", flush=True)
         answer, elapsed, status = _run_one(
             args.exe,
             args.baseurl,
@@ -148,7 +216,13 @@ def main(argv: list[str] | None = None) -> int:
             args.timeout,
             args.firecrawl_max,
         )
-        verdict = _verdict(gold, answer) if status == "ok" else "空答案"
+        if status != "ok":
+            verdict = "未作答"
+        else:
+            verdict = (
+                _llm_grade(args.baseurl, args.key, model, problem, gold, answer)
+                or _verdict(gold, answer)
+            )
         counts[verdict] = counts.get(verdict, 0) + 1
         short_ans = re.sub(r"\s+", " ", answer)[:120]
         print(
@@ -168,11 +242,11 @@ def main(argv: list[str] | None = None) -> int:
 
     total = len(results)
     graded = total - counts["无标准答案"]
-    acc = counts["近似正确"] / graded if graded else 0.0
+    acc = counts["正确"] / graded if graded else 0.0
     summary = (
-        f"共 {total} 题：近似正确 {counts['近似正确']}，近似错误 {counts['近似错误']}，"
-        f"空答案 {counts['空答案']}，近似正确率 {acc:.0%}"
-        "（子串近似判分，仅看相对变化）"
+        f"共 {total} 题：正确 {counts['正确']}，错误 {counts['错误']}，"
+        f"未作答 {counts['未作答']}，正确率 {acc:.0%}"
+        "（LLM 判分，仅看相对变化，不等于 Final2024 成绩）"
     )
     print("\n" + summary)
     report_json.write_text(
